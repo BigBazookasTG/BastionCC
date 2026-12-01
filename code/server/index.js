@@ -12,7 +12,7 @@ const net = require('net');
 const dns = require('dns');
 const rateLimit = require('express-rate-limit');
 const { exec } = require('child_process');
-
+const zlib = require('zlib');
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { maxHttpBufferSize: 1e8 }); 
@@ -422,6 +422,8 @@ async function resolveIpIntel(ip, pin) {
 }
 
 const activePins = new Map();
+const activeSftpSessions = new Map();
+const pendingSftpDownloads = new Map();
 
 io.use((socket, next) => {
     if (!masterAuth) return next(new Error('System requires setup'));
@@ -1477,10 +1479,25 @@ io.on('connection', (socket) => {
 
     socket.on('docker-scan', ({ image }) => {
         if (!sshClient || !/^[a-zA-Z0-9_:./-]+$/.test(image)) return;
+        socket.emit('docker-scan-status', { status: 'scanning', image });
         socket.emit('modal-data', `\x1b[36mInitiating Grype scan for ${image}...\x1b[0m\n`);
-        sshClient.exec(`grype -v ${image}`, (err, stream) => {
-            if (err) return socket.emit('modal-data', '\x1b[31mError running grype. Is it installed in /usr/local/bin?\x1b[0m\n');
-            stream.on('data', d => socket.emit('modal-data', d.toString('utf-8'))); stream.stderr.on('data', d => socket.emit('modal-data', d.toString('utf-8')));
+        sshClient.exec(`grype -v ${_shQuote(image)}`, (err, stream) => {
+            if (err) {
+                socket.emit('modal-data', '\x1b[31mError running grype. Is it installed in /usr/local/bin?\x1b[0m\n');
+                socket.emit('docker-scan-status', { status: 'error', image });
+                return;
+            }
+            stream.on('data', d => socket.emit('modal-data', d.toString('utf-8')));
+            stream.stderr.on('data', d => socket.emit('modal-data', d.toString('utf-8')));
+            stream.on('close', (code) => {
+                if (code === 0) {
+                    socket.emit('modal-data', `\n\x1b[1;32m✔ Grype vulnerability scan complete for ${image}.\x1b[0m\n`);
+                    socket.emit('docker-scan-status', { status: 'completed', image, exitCode: 0 });
+                } else {
+                    socket.emit('modal-data', `\n\x1b[1;31m✖ Grype scan exited with status ${code ?? 'unknown'}.\x1b[0m\n`);
+                    socket.emit('docker-scan-status', { status: 'error', image, exitCode: code });
+                }
+            });
         });
     });
 
@@ -1551,6 +1568,7 @@ io.on('connection', (socket) => {
         activeUploads.clear();
         activeShellStream = null;
         sftpSession = null;
+        activeSftpSessions.delete(socket.id);
 
         const prevClient = sshClient;
         const client = new Client();
@@ -1715,6 +1733,7 @@ io.on('connection', (socket) => {
                 client.sftp((err, sftp) => {
                     if (err || epoch !== sessionEpoch || sshClient !== client) return;
                     sftpSession = sftp;
+                    activeSftpSessions.set(socket.id, { sftp, sshClient: client, epoch });
                     const sftpEvents = [
                         'sftp-list', 'sftp-download', 'sftp-upload-start', 'sftp-upload-chunk', 'sftp-upload-end',
                         'sftp-read-file', 'sftp-write-file', 'sftp-chmod', 'sftp-preflight-delete', 'sftp-delete'
@@ -1997,8 +2016,393 @@ io.on('connection', (socket) => {
         if (dockerInterval) { clearInterval(dockerInterval); dockerInterval = null; }
         if (sshClient) { try { sshClient.end(); } catch (_) {} sshClient = null; }
         activeUploads.clear();
+        activeSftpSessions.delete(socket.id);
         activePins.delete(socket.id);
     });
+});
+
+const sftpDownloadLimiter = rateLimit({
+    windowMs: 5 * 60 * 1000,
+    max: 120,
+    standardHeaders: true,
+    legacyHeaders: false
+});
+
+function _sftpStatAsync(sftp, targetPath) {
+    return new Promise((resolve, reject) => {
+        sftp.stat(targetPath, (err, stats) => (err ? reject(err) : resolve(stats)));
+    });
+}
+
+function _sftpReaddirAsync(sftp, dirPath) {
+    return new Promise((resolve, reject) => {
+        sftp.readdir(dirPath, (err, list) => (err ? reject(err) : resolve(list || [])));
+    });
+}
+
+function _encodeContentDisposition(filename) {
+    const fallback = String(filename || 'download').replace(/["\\\r\n]/g, '_');
+    const encoded = encodeURIComponent(String(filename || 'download')).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+    return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+function _toDosDateTime(mtimeSec) {
+    const d = mtimeSec ? new Date(mtimeSec * 1000) : new Date();
+    const year = Math.max(1980, d.getUTCFullYear());
+    const dosTime = ((d.getUTCHours() & 0x1f) << 11) | ((d.getUTCMinutes() & 0x3f) << 5) | ((Math.floor(d.getUTCSeconds() / 2)) & 0x1f);
+    const dosDate = (((year - 1980) & 0x7f) << 9) | (((d.getUTCMonth() + 1) & 0x0f) << 5) | (d.getUTCDate() & 0x1f);
+    return { dosTime, dosDate };
+}
+
+async function _writeStreamChunk(res, buf) {
+    if (res.destroyed || res.writableEnded) return false;
+    if (!res.write(buf)) {
+        await new Promise((resolve) => {
+            const onDone = () => {
+                res.off('drain', onDone);
+                res.off('close', onDone);
+                res.off('error', onDone);
+                resolve();
+            };
+            res.on('drain', onDone);
+            res.on('close', onDone);
+            res.on('error', onDone);
+        });
+    }
+    return !res.destroyed && !res.writableEnded;
+}
+
+async function _collectZipEntries(sftp, rootItems, maxFiles = 2500, maxDepth = 12) {
+    const entries = [];
+    const walk = async (remotePath, zipRelPath, depth) => {
+        if (entries.length >= maxFiles || depth > maxDepth) return;
+        const stats = await _sftpStatAsync(sftp, remotePath);
+        if (stats.isDirectory()) {
+            const children = await _sftpReaddirAsync(sftp, remotePath);
+            const validChildren = children.filter(c => c.filename !== '.' && c.filename !== '..');
+            if (validChildren.length === 0) {
+                entries.push({ isDir: true, remotePath, zipName: zipRelPath.replace(/\/?$/, '/'), mtime: stats.mtime || 0 });
+                return;
+            }
+            for (const child of validChildren) {
+                if (entries.length >= maxFiles) break;
+                const childRemote = remotePath === '/' ? `/${child.filename}` : `${remotePath}/${child.filename}`;
+                const childZip = `${zipRelPath}/${child.filename}`;
+                await walk(childRemote, childZip, depth + 1);
+            }
+        } else if (stats.isFile()) {
+            entries.push({ isDir: false, remotePath, zipName: zipRelPath, mtime: stats.mtime || 0 });
+        }
+    };
+
+    for (const item of rootItems) {
+        const baseName = path.posix.basename(item.path) || 'root';
+        await walk(item.path, baseName, 0);
+    }
+    return entries;
+}
+
+async function _streamZipToResponse(sftp, entries, res, abortSignal) {
+    const centralRecords = [];
+    let offset = 0;
+
+    for (const entry of entries) {
+        if (abortSignal.aborted || res.destroyed) return;
+        const nameBuf = Buffer.from(entry.zipName, 'utf8');
+        const { dosTime, dosDate } = _toDosDateTime(entry.mtime);
+
+        if (entry.isDir) {
+            const localHeader = Buffer.alloc(30);
+            localHeader.writeUInt32LE(0x04034b50, 0);
+            localHeader.writeUInt16LE(20, 4);
+            localHeader.writeUInt16LE(0x0800, 6);
+            localHeader.writeUInt16LE(0, 8);
+            localHeader.writeUInt16LE(dosTime, 10);
+            localHeader.writeUInt16LE(dosDate, 12);
+            localHeader.writeUInt32LE(0, 14);
+            localHeader.writeUInt32LE(0, 18);
+            localHeader.writeUInt32LE(0, 22);
+            localHeader.writeUInt16LE(nameBuf.length, 26);
+            localHeader.writeUInt16LE(0, 28);
+
+            const localHeaderOffset = offset;
+            if (!(await _writeStreamChunk(res, Buffer.concat([localHeader, nameBuf])))) return;
+            offset += 30 + nameBuf.length;
+
+            centralRecords.push({
+                nameBuf, dosTime, dosDate, flags: 0x0800, method: 0,
+                crc: 0, compressedSize: 0, uncompressedSize: 0, localHeaderOffset, externalAttr: 0x10
+            });
+            continue;
+        }
+
+        const localHeader = Buffer.alloc(30);
+        localHeader.writeUInt32LE(0x04034b50, 0);
+        localHeader.writeUInt16LE(20, 4);
+        localHeader.writeUInt16LE(0x0808, 6); // UTF-8 + Data Descriptor
+        localHeader.writeUInt16LE(8, 8);      // Deflate
+        localHeader.writeUInt16LE(dosTime, 10);
+        localHeader.writeUInt16LE(dosDate, 12);
+        localHeader.writeUInt32LE(0, 14);
+        localHeader.writeUInt32LE(0, 18);
+        localHeader.writeUInt32LE(0, 22);
+        localHeader.writeUInt16LE(nameBuf.length, 26);
+        localHeader.writeUInt16LE(0, 28);
+
+        const localHeaderOffset = offset;
+        if (!(await _writeStreamChunk(res, Buffer.concat([localHeader, nameBuf])))) return;
+        offset += 30 + nameBuf.length;
+
+        let crc = 0;
+        let uncompressedSize = 0;
+        let compressedSize = 0;
+
+        await new Promise((resolve, reject) => {
+            const rs = sftp.createReadStream(entry.remotePath);
+            const deflate = zlib.createDeflateRaw({ level: 6 });
+            abortSignal.activeStreams.add(rs);
+            abortSignal.activeStreams.add(deflate);
+
+            const cleanup = () => {
+                abortSignal.activeStreams.delete(rs);
+                abortSignal.activeStreams.delete(deflate);
+            };
+
+            rs.on('data', (chunk) => {
+                crc = zlib.crc32(chunk, crc);
+                uncompressedSize += chunk.length;
+            });
+
+            deflate.on('data', (compChunk) => {
+                compressedSize += compChunk.length;
+                offset += compChunk.length;
+                if (!res.destroyed && !res.writableEnded) {
+                    if (!res.write(compChunk)) {
+                        deflate.pause();
+                        res.once('drain', () => {
+                            if (!deflate.destroyed) deflate.resume();
+                        });
+                    }
+                }
+            });
+
+            rs.on('error', (err) => { cleanup(); deflate.destroy(); reject(err); });
+            deflate.on('error', (err) => { cleanup(); rs.destroy(); reject(err); });
+            deflate.on('end', () => { cleanup(); resolve(); });
+
+            rs.pipe(deflate);
+        });
+
+        if (abortSignal.aborted || res.destroyed) return;
+
+        const descriptor = Buffer.alloc(16);
+        descriptor.writeUInt32LE(0x08074b50, 0);
+        descriptor.writeUInt32LE(crc >>> 0, 4);
+        descriptor.writeUInt32LE(compressedSize >>> 0, 8);
+        descriptor.writeUInt32LE(uncompressedSize >>> 0, 12);
+
+        if (!(await _writeStreamChunk(res, descriptor))) return;
+        offset += 16;
+
+        centralRecords.push({
+            nameBuf, dosTime, dosDate, flags: 0x0808, method: 8,
+            crc: crc >>> 0, compressedSize: compressedSize >>> 0, uncompressedSize: uncompressedSize >>> 0,
+            localHeaderOffset, externalAttr: 0
+        });
+    }
+
+    const centralDirOffset = offset;
+    let centralDirSize = 0;
+
+    for (const rec of centralRecords) {
+        const cdHeader = Buffer.alloc(46);
+        cdHeader.writeUInt32LE(0x02014b50, 0);
+        cdHeader.writeUInt16LE(20, 4);
+        cdHeader.writeUInt16LE(20, 6);
+        cdHeader.writeUInt16LE(rec.flags, 8);
+        cdHeader.writeUInt16LE(rec.method, 10);
+        cdHeader.writeUInt16LE(rec.dosTime, 12);
+        cdHeader.writeUInt16LE(rec.dosDate, 14);
+        cdHeader.writeUInt32LE(rec.crc, 16);
+        cdHeader.writeUInt32LE(rec.compressedSize, 20);
+        cdHeader.writeUInt32LE(rec.uncompressedSize, 24);
+        cdHeader.writeUInt16LE(rec.nameBuf.length, 28);
+        cdHeader.writeUInt16LE(0, 30);
+        cdHeader.writeUInt16LE(0, 32);
+        cdHeader.writeUInt16LE(0, 34);
+        cdHeader.writeUInt16LE(0, 36);
+        cdHeader.writeUInt32LE(rec.externalAttr, 38);
+        cdHeader.writeUInt32LE(rec.localHeaderOffset, 42);
+
+        if (!(await _writeStreamChunk(res, Buffer.concat([cdHeader, rec.nameBuf])))) return;
+        centralDirSize += 46 + rec.nameBuf.length;
+    }
+
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(centralRecords.length, 8);
+    eocd.writeUInt16LE(centralRecords.length, 10);
+    eocd.writeUInt32LE(centralDirSize >>> 0, 12);
+    eocd.writeUInt32LE(centralDirOffset >>> 0, 16);
+    eocd.writeUInt16LE(0, 20);
+
+    await _writeStreamChunk(res, eocd);
+    if (!res.destroyed && !res.writableEnded) res.end();
+}
+
+app.post('/api/sftp/prepare-download', sftpDownloadLimiter, requireAuth, async (req, res) => {
+    try {
+        const socketId = String((req.body && req.body.socketId) || '').trim();
+        const rawPaths = Array.isArray(req.body && req.body.paths) ? req.body.paths : [];
+        if (!socketId || !activeSftpSessions.has(socketId)) {
+            return res.status(400).json({ error: 'No active SFTP session found. Reconnect and try again.' });
+        }
+        if (rawPaths.length === 0 || rawPaths.length > 200) {
+            return res.status(400).json({ error: 'Select between 1 and 200 items to download.' });
+        }
+
+        const session = activeSftpSessions.get(socketId);
+        const normalized = [];
+        for (const p of rawPaths) {
+            if (typeof p !== 'string' || p.includes('\0') || !p.trim().startsWith('/')) {
+                return res.status(400).json({ error: 'Invalid remote file path.' });
+            }
+            const norm = path.posix.normalize(p.trim());
+            if (norm === '/') return res.status(400).json({ error: 'Cannot download root filesystem (/).' });
+            normalized.push(norm);
+        }
+
+        const uniquePaths = Array.from(new Set(normalized));
+        const items = [];
+        for (const targetPath of uniquePaths) {
+            const stats = await _sftpStatAsync(session.sftp, targetPath);
+            items.push({
+                path: targetPath,
+                isDir: stats.isDirectory(),
+                size: Number(stats.size) || 0
+            });
+        }
+
+        const now = Date.now();
+        for (const [k, v] of pendingSftpDownloads.entries()) {
+            if (v.expiresAt <= now) pendingSftpDownloads.delete(k);
+        }
+
+        const ticket = crypto.randomBytes(32).toString('hex');
+        const isSingleFile = items.length === 1 && !items[0].isDir;
+
+        if (isSingleFile) {
+            const fileName = path.posix.basename(items[0].path);
+            pendingSftpDownloads.set(ticket, {
+                mode: 'single',
+                socketId,
+                filePath: items[0].path,
+                fileName,
+                size: items[0].size,
+                expiresAt: now + 60000
+            });
+            return res.json({ success: true, ticket, fileName, mode: 'single' });
+        }
+
+        const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+        const zipName = items.length === 1
+            ? `${path.posix.basename(items[0].path)}.zip`
+            : `bastioncc-files-${stamp}.zip`;
+
+        pendingSftpDownloads.set(ticket, {
+            mode: 'zip',
+            socketId,
+            items,
+            fileName: zipName,
+            expiresAt: now + 60000
+        });
+        res.json({ success: true, ticket, fileName: zipName, mode: 'zip' });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.get('/api/sftp/download/:ticket', sftpDownloadLimiter, async (req, res) => {
+    const ticket = String(req.params.ticket || '').trim();
+    if (!/^[a-f0-9]{64}$/.test(ticket)) {
+        return res.status(400).send('Invalid download ticket.');
+    }
+
+    const job = pendingSftpDownloads.get(ticket);
+    pendingSftpDownloads.delete(ticket);
+    if (!job || job.expiresAt <= Date.now()) {
+        return res.status(404).send('Download link expired or already used.');
+    }
+
+    const session = activeSftpSessions.get(job.socketId);
+    if (!session || !session.sftp) {
+        return res.status(410).send('SFTP session disconnected.');
+    }
+
+    if (job.mode === 'single') {
+        const rs = session.sftp.createReadStream(job.filePath);
+        let headersSent = false;
+
+        res.on('close', () => {
+            if (!rs.destroyed) rs.destroy();
+        });
+
+        rs.on('error', (err) => {
+            if (!headersSent) {
+                res.status(500).send(`SFTP read error: ${err.message}`);
+            } else if (!res.destroyed) {
+                res.destroy();
+            }
+        });
+
+        rs.once('readable', () => {
+            if (!headersSent) {
+                headersSent = true;
+                res.setHeader('Content-Type', 'application/octet-stream');
+                res.setHeader('Content-Disposition', _encodeContentDisposition(job.fileName));
+                if (job.size > 0) res.setHeader('Content-Length', String(job.size));
+                res.setHeader('Cache-Control', 'no-store');
+            }
+            rs.pipe(res);
+        });
+
+        if (job.size === 0) {
+            headersSent = true;
+            res.setHeader('Content-Type', 'application/octet-stream');
+            res.setHeader('Content-Disposition', _encodeContentDisposition(job.fileName));
+            res.setHeader('Content-Length', '0');
+            res.setHeader('Cache-Control', 'no-store');
+            rs.destroy();
+            res.end();
+        }
+        return;
+    }
+
+    const abortSignal = { aborted: false, activeStreams: new Set() };
+    res.on('close', () => {
+        abortSignal.aborted = true;
+        abortSignal.activeStreams.forEach(s => { try { s.destroy(); } catch (_) {} });
+        abortSignal.activeStreams.clear();
+    });
+
+    try {
+        const entries = await _collectZipEntries(session.sftp, job.items);
+        if (abortSignal.aborted) return;
+
+        res.setHeader('Content-Type', 'application/zip');
+        res.setHeader('Content-Disposition', _encodeContentDisposition(job.fileName));
+        res.setHeader('Cache-Control', 'no-store');
+
+        await _streamZipToResponse(session.sftp, entries, res, abortSignal);
+    } catch (err) {
+        if (!res.headersSent) {
+            res.status(500).send(`Archive stream error: ${err.message}`);
+        } else if (!res.destroyed) {
+            res.destroy();
+        }
+    }
 });
 
 const PORT = process.env.PORT || 3000;
