@@ -76,7 +76,7 @@
     <script src="https://cdn.jsdelivr.net/npm/jsvectormap/dist/maps/world.js"></script>
     <style>
         :root { --accent-color: #f97316; } .text-accent { color: var(--accent-color); } .bg-accent { background-color: var(--accent-color); } .border-accent { border-color: var(--accent-color); }
-        .xterm, .xterm-viewport, .xterm-screen { width: 100% !important; height: 100% !important; }
+        .xterm, .xterm-viewport { width: 100% !important; height: 100% !important; }
         .no-scrollbar::-webkit-scrollbar { display: none; } .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
         ::-webkit-scrollbar { width: 6px; height: 6px; }
         ::-webkit-scrollbar-track { background: transparent; }
@@ -519,7 +519,19 @@
     <!-- DIAGNOSTICS MODAL -->
     <div id="diagnostics-modal" class="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/90 backdrop-blur-sm hidden p-4">
         <div class="bg-darkNav w-[95vw] h-[90vh] rounded-xl shadow-2xl border border-slate-800 flex flex-col overflow-hidden">
-            <div class="p-4 border-b border-slate-800 flex justify-between items-center bg-slate-900 shrink-0"><h2 id="diag-title" class="text-lg font-bold text-slate-100 font-mono">Diagnostics Viewer</h2><button onclick="closeDiagnostics()" class="text-rose-500 hover:text-rose-400 font-bold px-3 py-1 rounded-[10px] bg-rose-500/10 transition-colors">Close (ESC)</button></div>
+            <div class="p-4 border-b border-slate-800 flex justify-between items-center bg-slate-900 shrink-0 gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                    <h2 id="diag-title" class="text-lg font-bold text-slate-100 font-mono truncate">Diagnostics Viewer</h2>
+                    <span id="diag-scan-pill" class="hidden text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full"></span>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button type="button" id="btn-diag-jump-bottom" onclick="if (modalTerm) modalTerm.scrollToBottom()" class="hidden text-xs font-semibold px-3 py-1 rounded-[10px] bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 transition">
+                        Jump to Results ↓
+                    </button>
+                    <button onclick="closeDiagnostics()" class="text-rose-500 hover:text-rose-400 font-bold px-3 py-1 rounded-[10px] bg-rose-500/10 transition-colors">Close (ESC)</button>
+                </div>
+            </div>
+            <div id="diag-scan-banner" class="hidden px-4 py-2.5 border-b text-xs font-mono flex items-center justify-between shrink-0"></div>
             <div id="view-modal-terminal" class="flex-1 p-2 bg-[#0f172a] relative"></div>
         </div>
     </div>
@@ -564,7 +576,7 @@
             <!-- FOOTER ATTRIBUTION WITH DEDICATED VERSION SUB-LINE -->
             <div class="text-center mt-1 text-[10px] text-slate-400 font-medium tracking-wide flex flex-col space-y-0.5">
                 <span>Ideas/UI by BigBazookas, realised by Gemini AI</span>
-                <div><span onclick="openChangelog()" class="cursor-pointer hover:text-accent font-bold transition">v2.1.0 Changelog</span></div>
+                <div><span onclick="openChangelog()" class="cursor-pointer hover:text-accent font-bold transition">v2.0.6 Changelog</span></div>
             </div>
         </div>
     </nav>
@@ -585,17 +597,27 @@
                 </div>
             </div>
             
-            <div class="flex flex-col items-end space-y-2 overflow-hidden">
-                <div class="flex items-center space-x-2 justify-end w-full">
-                    <div id="macro-buttons" class="flex space-x-2 overflow-x-auto justify-end hidden"></div>
+            <div class="flex flex-col items-end space-y-2 overflow-hidden min-w-0 flex-1 ml-4">
+                <div class="flex items-center space-x-2 justify-end w-full min-w-0">
+                    <div id="macro-strip-wrap" class="hidden items-center gap-1 min-w-0 flex-1 justify-end">
+                        <button type="button" id="macro-scroll-left" onclick="scrollMacros(-180)" title="Scroll macros left" aria-label="Scroll macros left"
+                            class="hidden shrink-0 px-1.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-200/80 dark:bg-slate-800/90 hover:border-orange-500/60 hover:text-orange-400 text-slate-600 dark:text-slate-300 text-xs font-bold leading-none transition-opacity">
+                            &#8249;
+                        </button>
+                        <div id="macro-buttons" class="flex items-center space-x-2 overflow-x-auto no-scrollbar scroll-smooth min-w-0"></div>
+                        <button type="button" id="macro-scroll-right" onclick="scrollMacros(180)" title="Scroll macros right" aria-label="Scroll macros right"
+                            class="hidden shrink-0 px-1.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-200/80 dark:bg-slate-800/90 hover:border-orange-500/60 hover:text-orange-400 text-slate-600 dark:text-slate-300 text-xs font-bold leading-none transition-opacity">
+                            &#8250;
+                        </button>
+                    </div>
                     <button type="button" id="btn-reset-terminal" onclick="resetMainTerminal()" title="Reset Terminal State (exits stuck TUI mouse mode & clears buffer)" class="hidden shrink-0 px-2.5 py-1.5 text-xs font-semibold rounded border border-slate-300 dark:border-slate-700 bg-slate-200/80 dark:bg-slate-800/90 text-slate-600 dark:text-slate-300 hover:border-orange-500/60 hover:text-orange-400 transition flex items-center gap-1">
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
                         <span>Reset</span>
                     </button>
                 </div>
-                <div id="telemetry-bar" class="hidden text-xs font-mono text-slate-400 bg-slate-200 dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg px-4 py-1.5 flex space-x-6 items-center shadow-inner">
-                    <span class="flex items-center space-x-1.5"><span class="text-emerald-500">●</span> <span>CPU: <span id="stat-cpu" class="text-slate-700 dark:text-slate-300 font-bold">--</span></span></span>
-                    <span class="flex items-center space-x-1.5"><span class="text-blue-500">●</span> <span>RAM: <span id="stat-ram" class="text-slate-700 dark:text-slate-300 font-bold">--</span></span></span>
+                <div id="telemetry-bar" class="hidden whitespace-nowrap shrink-0 text-xs font-mono text-slate-400 bg-slate-200 dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg px-3 py-1.5 flex space-x-4 items-center shadow-inner">
+                    <span class="flex items-center space-x-1.5 whitespace-nowrap"><span class="text-emerald-500">●</span> <span>CPU: <span id="stat-cpu" class="text-slate-700 dark:text-slate-300 font-bold">--</span></span></span>
+                    <span class="flex items-center space-x-1.5 whitespace-nowrap"><span class="text-blue-500">●</span> <span>RAM: <span id="stat-ram" class="text-slate-700 dark:text-slate-300 font-bold">--</span></span></span>
                 </div>
                     <!-- Container Action Controls -->
                     <div id="container-actions-bar" class="items-center gap-2 pt-0.5 hidden">
@@ -630,7 +652,9 @@
         </header>
 
         <div class="flex-1 relative rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm bg-slate-900 overflow-hidden min-h-0" onclick="closeAllDropdowns()">
-            <div id="view-terminal" class="absolute inset-0 p-2 hidden"></div>
+            <div id="view-terminal" class="absolute inset-0 p-2 hidden">
+                <div id="xterm-mount" class="w-full h-full overflow-hidden"></div>
+            </div>
             
             <div id="view-files" class="absolute inset-0 bg-white dark:bg-darkNav p-4 hidden flex-col border-4 border-transparent">
                 <!-- SFTP Full-Window Drop Shield Overlay -->
@@ -1063,6 +1087,7 @@
             document.getElementById('btn-sftp-up').addEventListener('click', navUp); 
             document.getElementById('log-grep-input').addEventListener('input', renderFilteredLogs);
             document.querySelectorAll('.sort-btn').forEach(btn => btn.addEventListener('click', () => sortDocker(btn.dataset.col)));
+            initMacroScroller();
 
             // Key Vault Dropzone Listeners
             const dropZoneKey = document.getElementById('key-drop-zone');
@@ -1396,6 +1421,7 @@
         function initSocket(token, pin) {
             socket = io({ auth: { token, pin } });
             const termContainer = document.getElementById('view-terminal');
+            const xtermMount = document.getElementById('xterm-mount');
             termContainer.classList.remove('hidden');
 
             term = new Terminal({
@@ -1408,11 +1434,11 @@
             });
             fitAddon = new FitAddon.FitAddon();
             term.loadAddon(fitAddon);
-            term.open(termContainer);
+            term.open(xtermMount);
 
-            // Responsive geometry observer to completely prevent bottom line truncation
+            // Observe the unpadded inner mount so FitAddon measures the exact inner content height
             const ro = new ResizeObserver(() => {
-                if (!termContainer.classList.contains('hidden') && termContainer.clientHeight > 0) {
+                if (!termContainer.classList.contains('hidden') && xtermMount.clientHeight > 0) {
                     try {
                         fitAddon.fit();
                         if (socket && term.cols && term.rows) {
@@ -1421,7 +1447,7 @@
                     } catch(e) {}
                 }
             });
-            ro.observe(termContainer);
+            ro.observe(xtermMount);
 
             modalTerm = new Terminal({ theme: { background: '#0f172a', foreground: '#f8fafc' }, convertEol: true, scrollback: 3000 });
             modalFitAddon = new FitAddon.FitAddon();
@@ -1470,6 +1496,40 @@
             term.onData(data => socket.emit('terminal-input', data));
             socket.on('terminal-data', data => term.write(data)); 
             socket.on('modal-data', data => modalTerm.write(maskDemoText(data)));
+            socket.on('docker-scan-status', ({ status, image }) => {
+                const modal = document.getElementById('diagnostics-modal');
+                if (!modal || modal.classList.contains('hidden')) return;
+                const pill = document.getElementById('diag-scan-pill');
+                const banner = document.getElementById('diag-scan-banner');
+                const jumpBtn = document.getElementById('btn-diag-jump-bottom');
+
+                if (status === 'completed') {
+                    if (pill) {
+                        pill.className = 'text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40';
+                        pill.textContent = '✔ Scan Complete';
+                        pill.classList.remove('hidden');
+                    }
+                    if (banner) {
+                        banner.className = 'px-4 py-2.5 border-b border-emerald-500/30 bg-emerald-500/10 text-emerald-300 text-xs font-mono flex items-center justify-between shrink-0';
+                        banner.innerHTML = `<span>✔ Grype vulnerability scan complete for <strong>${escapeHtml(maskDemoText(image))}</strong> — vulnerability table is ready at the bottom.</span>`;
+                        banner.classList.remove('hidden');
+                    }
+                    if (jumpBtn) jumpBtn.classList.remove('hidden');
+                    if (modalTerm) modalTerm.scrollToBottom();
+                    showToast(`Grype scan complete for ${maskDemoText(image)}`, 'success');
+                } else if (status === 'error') {
+                    if (pill) {
+                        pill.className = 'text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/40';
+                        pill.textContent = '✖ Scan Failed';
+                        pill.classList.remove('hidden');
+                    }
+                    if (banner) {
+                        banner.className = 'px-4 py-2.5 border-b border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs font-mono flex items-center justify-between shrink-0';
+                        banner.textContent = '✖ Grype scan failed or exited with an error. Check terminal output below.';
+                        banner.classList.remove('hidden');
+                    }
+                }
+            });
             socket.on('container-shell-data', data => { if (window.ContainerTerminalModal) ContainerTerminalModal.write(data); });
             socket.on('container-shell-ready', info => { if (window.ContainerTerminalModal) ContainerTerminalModal.onReady(info); });
             socket.on('container-shell-closed', () => { if (window.ContainerTerminalModal) ContainerTerminalModal.onClosed(); });
@@ -2093,8 +2153,37 @@
             });
         }
 
-        function viewLogs(c) { document.getElementById('diag-title').innerText = `Logs: ${maskDemoText(c)}`; document.getElementById('diagnostics-modal').classList.remove('hidden'); modalTerm.clear(); setTimeout(() => { try { modalFitAddon.fit(); } catch(e){} }, 150); socket.emit('docker-logs', { container: c }); }
-        function scanDocker(i) { document.getElementById('diag-title').innerText = `Grype Scan: ${maskDemoText(i)}`; document.getElementById('diagnostics-modal').classList.remove('hidden'); modalTerm.clear(); setTimeout(() => { try { modalFitAddon.fit(); } catch(e){} }, 150); socket.emit('docker-scan', { image: i }); }
+        function viewLogs(c) {
+            document.getElementById('diag-title').innerText = `Logs: ${maskDemoText(c)}`;
+            document.getElementById('diag-scan-pill')?.classList.add('hidden');
+            document.getElementById('diag-scan-banner')?.classList.add('hidden');
+            document.getElementById('btn-diag-jump-bottom')?.classList.add('hidden');
+            document.getElementById('diagnostics-modal').classList.remove('hidden');
+            modalTerm.clear();
+            setTimeout(() => { try { modalFitAddon.fit(); } catch(e){} }, 150);
+            socket.emit('docker-logs', { container: c });
+        }
+        function scanDocker(i) {
+            document.getElementById('diag-title').innerText = `Grype Scan: ${maskDemoText(i)}`;
+            const pill = document.getElementById('diag-scan-pill');
+            const banner = document.getElementById('diag-scan-banner');
+            const jumpBtn = document.getElementById('btn-diag-jump-bottom');
+            if (pill) {
+                pill.className = 'text-[11px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/40 animate-pulse';
+                pill.textContent = '● Scanning...';
+                pill.classList.remove('hidden');
+            }
+            if (banner) {
+                banner.className = 'px-4 py-2.5 border-b border-orange-500/30 bg-orange-500/10 text-orange-300 text-xs font-mono flex items-center justify-between shrink-0';
+                banner.innerHTML = `<span class="flex items-center gap-2"><span class="w-2 h-2 rounded-full bg-orange-400 animate-ping"></span><span>Scanning <strong>${escapeHtml(maskDemoText(i))}</strong> with Grype — results table will appear below when finished...</span></span>`;
+                banner.classList.remove('hidden');
+            }
+            if (jumpBtn) jumpBtn.classList.add('hidden');
+            document.getElementById('diagnostics-modal').classList.remove('hidden');
+            modalTerm.clear();
+            setTimeout(() => { try { modalFitAddon.fit(); } catch(e){} }, 150);
+            socket.emit('docker-scan', { image: i });
+        }
         function closeDiagnostics() { document.getElementById('diagnostics-modal').classList.add('hidden'); }
         function execDocker(c) {
             if (window.ContainerTerminalModal) {
@@ -2106,6 +2195,7 @@
             if (tab !== 'logs' && window.LogCleaner) LogCleaner.reset();
             const _cab = document.getElementById('container-actions-bar'); if (_cab) { _cab.classList.add('hidden'); _cab.classList.remove('flex'); }
             const _rstBtn = document.getElementById('btn-reset-terminal'); if (_rstBtn) _rstBtn.classList.add('hidden');
+            const _macroWrap = document.getElementById('macro-strip-wrap'); if (_macroWrap) { _macroWrap.classList.add('hidden'); _macroWrap.classList.remove('flex'); }
             document.getElementById('view-add-server').classList.add('hidden');
             document.getElementById('macro-buttons').classList.add('hidden');
             ['terminal', 'files', 'docker', 'logs', 'security'].forEach(t => { document.getElementById('view-'+t).classList.add('hidden'); document.getElementById('view-'+t).classList.remove('flex'); document.getElementById('tab-'+t).className = "text-sm font-semibold text-slate-500 pb-1 transition-colors" + (document.getElementById('tab-'+t).classList.contains('hidden') ? ' hidden' : ''); });
@@ -2113,8 +2203,10 @@
             if(tab === 'terminal') {
                 document.getElementById('view-terminal').classList.remove('hidden');
                 document.getElementById('tab-terminal').className = actCls;
+                if (_macroWrap) { _macroWrap.classList.remove('hidden'); _macroWrap.classList.add('flex'); }
                 document.getElementById('macro-buttons').classList.remove('hidden');
                 if (_rstBtn && activeServerId) _rstBtn.classList.remove('hidden');
+                setTimeout(updateMacroScrollArrows, 30);
                 if(term) setTimeout(() => { try { fitAddon.fit(); } catch(e){} }, 50);
             } 
             else if (tab === 'files') { document.getElementById('view-files').classList.remove('hidden'); document.getElementById('view-files').classList.add('flex'); document.getElementById('tab-files').className = actCls; socket.emit('sftp-list', currentSftpPath); } 
@@ -2231,6 +2323,7 @@
                 if (reasons.length > 0) {
                     pendingServerSwitchId = id;
                     const curSrv = serversData.find(s => s.id === activeServerId);
+                    document.getElementById('macro-buttons').innerHTML = (targetSrv.macros || []).map(m => `<button data-cmd="${btoa(m.cmd)}" data-auto="${m.auto}" class="macro-trigger-btn shrink-0 whitespace-nowrap px-3 py-1.5 text-xs font-semibold rounded bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700">${escapeHtml(m.label)}</button>`).join('');
                     document.getElementById('ssw-from-name').textContent = curSrv ? maskDemoText(curSrv.name) : 'current server';
                     document.getElementById('ssw-to-name').textContent = maskDemoText(targetSrv.name);
                     document.getElementById('ssw-reasons-list').innerHTML = reasons.map(r => `<li class="text-amber-300">• ${escapeHtml(r.label)}</li>`).join('');
@@ -2300,7 +2393,11 @@
             document.getElementById('macro-builder').innerHTML = ''; document.getElementById('log-builder').innerHTML = ''; document.getElementById('delete-server-btn').classList.add('hidden');
             ['terminal', 'files', 'docker', 'logs', 'security'].forEach(t => document.getElementById('view-'+t).classList.add('hidden')); document.getElementById('tabs').classList.add('hidden');
             document.getElementById('view-add-server').classList.remove('hidden'); document.getElementById('view-add-server').classList.add('flex');
-            document.getElementById('form-header-title').innerText = "Add New Server"; document.getElementById('header-title').innerText = "Configuration"; document.getElementById('macro-buttons').innerHTML = '';
+            document.getElementById('form-header-title').innerText = "Add New Server";
+            document.getElementById('header-title').innerText = "Configuration";
+            const _mwAdd = document.getElementById('macro-strip-wrap');
+            if (_mwAdd) { _mwAdd.classList.add('hidden'); _mwAdd.classList.remove('flex'); }
+            document.getElementById('macro-buttons').innerHTML = '';
         }
 
         function editServer(id, event) {
@@ -2326,7 +2423,12 @@
             document.getElementById('log-builder').innerHTML = ''; (srv.customLogs || []).forEach(l => addLogPathRow(l.label, l.type || 'file', l.path));
             ['terminal', 'files', 'docker', 'logs', 'security'].forEach(t => document.getElementById('view-'+t).classList.add('hidden')); document.getElementById('tabs').classList.add('hidden');
             document.getElementById('view-add-server').classList.remove('hidden'); document.getElementById('view-add-server').classList.add('flex');
-            document.getElementById('form-header-title').innerText = "Edit Server"; document.getElementById('header-title').innerText = "Configuration"; document.getElementById('macro-buttons').innerHTML = '';
+            document.getElementById('form-header-title').innerText = "Edit Server";
+            document.getElementById('header-title').innerText = "Configuration";
+            const _mwEdit = document.getElementById('macro-strip-wrap');
+            if (_mwEdit) { _mwEdit.classList.add('hidden'); _mwEdit.classList.remove('flex'); }
+            document.getElementById('macro-buttons').innerHTML = '';
+            
         }
 
         function deleteServer() { 
@@ -2646,27 +2748,19 @@
                 bar.classList.remove('hidden');
                 if (countEl) countEl.textContent = `${selected.length} selected`;
 
-                const fileItems = selected.filter(i => !i.isDir);
                 if (dlBtn) {
-                    if (fileItems.length === 0) {
-                        dlBtn.classList.add('hidden');
-                    } else {
-                        dlBtn.classList.remove('hidden');
-                        dlBtn.textContent = fileItems.length > 1 ? `Download (${fileItems.length})` : 'Download';
-                    }
+                    dlBtn.classList.remove('hidden');
+                    const isSingleFile = selected.length === 1 && !selected[0].isDir;
+                    dlBtn.textContent = isSingleFile ? 'Download' : `Download ZIP (${selected.length})`;
                 }
             },
 
             downloadSelected() {
-                const files = this.getSelectedItems().filter(i => !i.isDir);
-                if (files.length === 0) return showToast('Select at least one file to download.', 'error');
-                if (files.length === 1) {
-                    downloadFile(files[0].name);
-                } else {
-                    files.forEach((f, idx) => {
-                        setTimeout(() => downloadFile(f.name), idx * 450);
-                    });
-                }
+                const selected = this.getSelectedItems();
+                if (selected.length === 0) return showToast('Select at least one file or folder to download.', 'error');
+                const sep = currentSftpPath.endsWith('/') ? '' : '/';
+                const paths = selected.map(item => currentSftpPath + sep + item.name);
+                triggerSftpHttpDownload(paths);
             },
 
             openChmodSelected() {
@@ -2714,13 +2808,47 @@
         }
 
         let activeDownloadToast = null;
-        function downloadFile(filename) {
+        async function triggerSftpHttpDownload(remotePaths) {
             if (sftpUploadActive) return;
-            downloadedChunks = [];
-            if (activeDownloadToast) { activeDownloadToast.remove(); activeDownloadToast = null; }
-            activeDownloadToast = showToast('Assembling file transfer please wait...', 'info', 0);
+            if (!socket || !socket.id) {
+                return showToast('SFTP session not connected.', 'error');
+            }
+            try {
+                const res = await fetch('/api/sftp/prepare-download', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': 'Bearer ' + authToken
+                    },
+                    body: JSON.stringify({ socketId: socket.id, paths: remotePaths })
+                });
+                const data = await res.json();
+                if (!res.ok || !data.ticket) {
+                    throw new Error(data.error || 'Failed to prepare file download.');
+                }
+
+                const a = document.createElement('a');
+                a.href = `/api/sftp/download/${encodeURIComponent(data.ticket)}`;
+                a.download = data.fileName;
+                a.style.display = 'none';
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => a.remove(), 1000);
+
+                showToast(
+                    data.mode === 'zip'
+                        ? `Streaming ZIP archive: ${data.fileName}`
+                        : `Downloading ${data.fileName}...`,
+                    'success'
+                );
+            } catch (err) {
+                showToast(`Download Error: ${err.message}`, 'error');
+            }
+        }
+
+        function downloadFile(filename) {
             const sep = currentSftpPath.endsWith('/') ? '' : '/';
-            socket.emit('sftp-download', currentSftpPath + sep + filename);
+            triggerSftpHttpDownload([currentSftpPath + sep + filename]);
         }
 
         // Global Navigation Shield: prevent browser from navigating to dropped files anywhere
@@ -5515,6 +5643,49 @@ window.SftpDeleteModal = {
     if (modal) modal.classList.add('hidden');
   }
 };
+
+function updateMacroScrollArrows() {
+            const track = document.getElementById('macro-buttons');
+            const leftBtn = document.getElementById('macro-scroll-left');
+            const rightBtn = document.getElementById('macro-scroll-right');
+            if (!track || !leftBtn || !rightBtn) return;
+
+            const hasOverflow = track.scrollWidth > track.clientWidth + 2;
+            leftBtn.classList.toggle('hidden', !hasOverflow);
+            rightBtn.classList.toggle('hidden', !hasOverflow);
+
+            if (hasOverflow) {
+                const atStart = track.scrollLeft <= 2;
+                const atEnd = track.scrollLeft + track.clientWidth >= track.scrollWidth - 2;
+                leftBtn.disabled = atStart;
+                rightBtn.disabled = atEnd;
+                leftBtn.classList.toggle('opacity-35', atStart);
+                rightBtn.classList.toggle('opacity-35', atEnd);
+            }
+        }
+
+        window.scrollMacros = function(delta) {
+            const track = document.getElementById('macro-buttons');
+            if (track) track.scrollBy({ left: delta, behavior: 'smooth' });
+        };
+
+        function initMacroScroller() {
+            const track = document.getElementById('macro-buttons');
+            if (!track || track._scrollerReady) return;
+            track._scrollerReady = true;
+
+            track.addEventListener('scroll', updateMacroScrollArrows, { passive: true });
+            track.addEventListener('wheel', (e) => {
+                if (track.scrollWidth > track.clientWidth && e.deltaY !== 0) {
+                    e.preventDefault();
+                    track.scrollLeft += e.deltaY;
+                }
+            }, { passive: false });
+
+            new ResizeObserver(updateMacroScrollArrows).observe(track);
+            new MutationObserver(updateMacroScrollArrows).observe(track, { childList: true });
+            updateMacroScrollArrows();
+        }
 
 // ============================================================================
 // DOCKER VOLUME INSPECTOR CONTROLLER
