@@ -1,9 +1,39 @@
 [
   {
-    "version": "v2.0.4",
-    "date": "November 2026",
+    "version": "v2.0.6",
+    "date": "December 2026",
     "badge": "CURRENT RELEASE",
     "borderColor": "border-emerald-500",
+    "badgeClass": "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20",
+    "title": "Streaming SFTP ZIP Downloads, Grype Scan Status UX, Scrollable Macro Strip & Terminal Geometry Lock",
+    "changes": [
+      {
+        "tag": "BUG FIX",
+        "text": "SFTP Direct HTTP Streaming & Multi-File ZIP Downloads: Replaced client-side blob URL downloads (which raced browser auto-save workers and stalled multi-file batches) with ticket-authenticated HTTP streaming endpoints (/api/sftp/prepare-download and /api/sftp/download/:ticket), streaming single files directly and bundling multi-file or folder selections into on-the-fly ZIP archives via native zlib deflate and CRC32."
+      },
+      {
+        "tag": "UI / UX",
+        "text": "Grype Scan Completion UX: Added live scan status pills and banners (Scanning... transitioning to Scan Complete or Scan Failed), a Jump to Results button, and automatic scroll-to-bottom in the Diagnostics modal when vulnerability tables finish rendering."
+      },
+      {
+        "tag": "UI / UX",
+        "text": "Scrollable Top Macro Strip: Wrapped quick-action macro buttons in an overflow-x scroll track with horizontal mouse-wheel scrolling and auto-hiding left/right chevron controls (ResizeObserver + MutationObserver) for narrow viewports."
+      },
+      {
+        "tag": "BUG FIX",
+        "text": "Terminal Viewport & Telemetry Layout Lock: Decoupled xterm.js FitAddon measurements into an unpadded #xterm-mount wrapper, removed forced .xterm-screen height stretching, and locked #telemetry-bar to a single row to eliminate bottom-line clipping across sidebar toggles and intermediate viewport heights."
+      },
+      {
+        "tag": "UI / UX",
+        "text": "Container --user Preset Sync & Rollback stderr Capture: Highlighted active container user preset chips (1000:1000, 0:0, Default) dynamically and merged stderr (2>&1) into 10-second health-check rollback crash logs."
+      }
+    ]
+  },
+  {
+    "version": "v2.0.4",
+    "date": "November 2026",
+    "badge": "STABLE",
+    "borderColor": "border-blue-500",
     "badgeClass": "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20",
     "title": "Container --user Mapping, Server-Switch Dirty Guard & xterm.js RIS State Reset",
     "changes": [
